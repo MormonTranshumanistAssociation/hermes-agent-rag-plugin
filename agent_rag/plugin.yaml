@@ -1,0 +1,9 @@
+name: agent_rag
+version: 0.1.0
+description: Run local agent-rag validation, build, and ElevenLabs workflows from Hermes without patching Hermes core.
+author: Hermes Agent
+provides_tools:
+  - agent_rag_validate_subject
+  - agent_rag_build_subject
+  - agent_rag_elevenlabs_sync
+  - agent_rag_elevenlabs_eval
