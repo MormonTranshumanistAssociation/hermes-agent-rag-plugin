@@ -40,7 +40,7 @@ Install this repo into Hermes with a symlink:
 
 ```bash
 mkdir -p ~/.hermes/plugins
-ln -sfn ~/Source/local/hermes-agent-rag-plugin/agent_rag ~/.hermes/plugins/agent_rag
+ln -sfn ~/Source/MormonTranshumanistAssociation/hermes-agent-rag-plugin/agent_rag ~/.hermes/plugins/agent_rag
 ```
 
 No Hermes source changes are required.
@@ -54,7 +54,7 @@ No Hermes source changes are required.
 ## Test
 
 ```bash
-cd ~/Source/local/hermes-agent-rag-plugin
+cd ~/Source/MormonTranshumanistAssociation/hermes-agent-rag-plugin
 ~/.hermes/hermes-agent/venv/bin/pytest tests -q
 ```
 
