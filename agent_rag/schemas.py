@@ -8,11 +8,7 @@ VALIDATE_SUBJECT = {
         "properties": {
             "subject_dir": {
                 "type": "string",
-                "description": "Subject pack path, usually relative to the agent-rag repo root, e.g. subjects/parley-p-pratt.",
-            },
-            "repo_path": {
-                "type": "string",
-                "description": "Optional override for the agent-rag repository path. Defaults to ~/Source/MormonTranshumanistAssociation/agent-rag or AGENT_RAG_REPO.",
+                "description": "Subject pack path inside the agent-rag repo, e.g. subjects/parley-p-pratt.",
             },
         },
         "required": ["subject_dir"],
@@ -28,11 +24,11 @@ BUILD_SUBJECT = {
         "properties": {
             "subject_dir": {
                 "type": "string",
-                "description": "Subject pack path, usually relative to the agent-rag repo root.",
+                "description": "Subject pack path inside the agent-rag repo, e.g. subjects/parley-p-pratt.",
             },
             "output_dir": {
                 "type": "string",
-                "description": "Optional output directory. Defaults to the subject's exports directory behavior in agent-rag.",
+                "description": "Optional output directory inside the agent-rag repo. Defaults to the subject's exports directory behavior in agent-rag.",
             },
             "chunk_size": {
                 "type": "integer",
@@ -54,10 +50,6 @@ BUILD_SUBJECT = {
                     "enum": ["elevenlabs", "bedrock"],
                 },
             },
-            "repo_path": {
-                "type": "string",
-                "description": "Optional override for the agent-rag repository path.",
-            },
         },
         "required": ["subject_dir"],
         "additionalProperties": False,
@@ -72,11 +64,11 @@ ELEVENLABS_SYNC = {
         "properties": {
             "subject_dir": {
                 "type": "string",
-                "description": "Subject pack path, usually relative to the agent-rag repo root.",
+                "description": "Subject pack path inside the agent-rag repo, e.g. subjects/parley-p-pratt.",
             },
             "output_dir": {
                 "type": "string",
-                "description": "Optional exports directory override.",
+                "description": "Optional exports directory override inside the agent-rag repo.",
             },
             "rebuild": {
                 "type": "boolean",
@@ -95,10 +87,6 @@ ELEVENLABS_SYNC = {
                 "type": "string",
                 "description": "Optional human-readable ElevenLabs voice name override.",
             },
-            "repo_path": {
-                "type": "string",
-                "description": "Optional override for the agent-rag repository path.",
-            },
         },
         "required": ["subject_dir"],
         "additionalProperties": False,
@@ -113,19 +101,15 @@ ELEVENLABS_EVAL = {
         "properties": {
             "subject_dir": {
                 "type": "string",
-                "description": "Subject pack path, usually relative to the agent-rag repo root.",
+                "description": "Subject pack path inside the agent-rag repo, e.g. subjects/parley-p-pratt.",
             },
             "output_dir": {
                 "type": "string",
-                "description": "Optional exports directory override.",
+                "description": "Optional exports directory override inside the agent-rag repo.",
             },
             "agent_id": {
                 "type": "string",
                 "description": "Optional ElevenLabs agent ID override. If omitted, agent-rag uses sync-state.json when available.",
-            },
-            "repo_path": {
-                "type": "string",
-                "description": "Optional override for the agent-rag repository path.",
             },
         },
         "required": ["subject_dir"],
