@@ -31,6 +31,18 @@ def _parse_timeout_seconds(raw: str | None, fallback: int = FALLBACK_TIMEOUT_SEC
 DEFAULT_AGENT_RAG_REPO = Path("~/Source/MormonTranshumanistAssociation/agent-rag").expanduser()
 DEFAULT_TIMEOUT_SECONDS = _parse_timeout_seconds(os.getenv("AGENT_RAG_TIMEOUT_SECONDS"))
 VALID_TARGETS = {"elevenlabs", "bedrock"}
+PROTECTED_REPO_DIRS = frozenset(
+    {
+        ".git",
+        ".github",
+        ".venv",
+        "venv",
+        "src",
+        "tests",
+        "docs",
+        "__pycache__",
+    }
+)
 
 
 def _json_result(payload: dict[str, Any]) -> str:
@@ -272,6 +284,39 @@ def _optional_option_string(
     return value
 
 
+def _is_samefile(first: Path, second: Path) -> bool:
+    try:
+        if os.path.samefile(first, second):
+            return True
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    try:
+        return os.path.samestat(first.lstat(), second.lstat())
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
+def _is_protected_component(part: str) -> bool:
+    folded = part.casefold()
+    if folded in PROTECTED_REPO_DIRS:
+        return True
+    stripped = part.rstrip(". ").casefold()
+    return stripped in PROTECTED_REPO_DIRS
+
+
+def _existing_protected_repo_entries(resolved_repo: Path) -> list[tuple[str, Path]]:
+    entries: list[tuple[str, Path]] = []
+    for protected_name in sorted(PROTECTED_REPO_DIRS):
+        candidate = resolved_repo / protected_name
+        if os.path.lexists(candidate):
+            entries.append((protected_name, candidate))
+    if resolved_repo.is_dir():
+        for child in resolved_repo.iterdir():
+            if _is_protected_component(child.name) and os.path.lexists(child):
+                entries.append((child.name.casefold(), child))
+    return entries
+
+
 def _resolve_confined_path(resolved_repo: Path, raw_value: str, *, field_name: str) -> Path:
     _reject_control_chars(raw_value, field_name)
     if raw_value.startswith("-"):
@@ -282,30 +327,84 @@ def _resolve_confined_path(resolved_repo: Path, raw_value: str, *, field_name: s
         candidate = resolved_repo / candidate
     resolved_path = candidate.resolve()
 
-    if resolved_path == resolved_repo or not resolved_path.is_relative_to(resolved_repo):
+    if (
+        resolved_path == resolved_repo
+        or not resolved_path.is_relative_to(resolved_repo)
+        or _is_samefile(resolved_path, resolved_repo)
+    ):
         raise ValueError(
             f"{field_name} must resolve strictly inside the agent-rag repo ({resolved_repo})"
         )
 
-    git_dir = resolved_repo / ".git"
-    resolved_git_dir = git_dir.resolve()
-    if (
-        resolved_path == git_dir
-        or resolved_path.is_relative_to(git_dir)
-        or resolved_path == resolved_git_dir
-        or resolved_path.is_relative_to(resolved_git_dir)
-    ):
-        raise ValueError(f"{field_name} must not point inside .git")
+    relative_path = resolved_path.relative_to(resolved_repo)
+    for part in relative_path.parts:
+        if _is_protected_component(part):
+            raise ValueError(
+                f"{field_name} must not point inside protected directory '{part}'"
+            )
+
+    protected_entries = _existing_protected_repo_entries(resolved_repo)
+    if protected_entries:
+        ancestors_to_check: list[Path] = []
+        for anc in (resolved_path, *resolved_path.parents):
+            if anc == resolved_repo or not anc.is_relative_to(resolved_repo):
+                break
+            ancestors_to_check.append(anc)
+        for anc in (candidate, *candidate.parents):
+            if anc == resolved_repo or _is_samefile(anc, resolved_repo):
+                break
+            ancestors_to_check.append(anc)
+
+        for anc in ancestors_to_check:
+            for protected_name, protected_entry in protected_entries:
+                if _is_samefile(anc, protected_entry):
+                    raise ValueError(
+                        f"{field_name} must not point inside protected directory '{protected_name}'"
+                    )
 
     return resolved_path
 
 
 def _require_subject_dir(args: Mapping[str, Any], resolved_repo: Path) -> Path:
     raw_subject = _require_string(args, "subject_dir")
-    return _resolve_confined_path(resolved_repo, raw_subject, field_name="subject_dir")
+    resolved_subject = _resolve_confined_path(resolved_repo, raw_subject, field_name="subject_dir")
+
+    rel_subject = resolved_subject.relative_to(resolved_repo)
+    first_part = rel_subject.parts[0].rstrip(". ").casefold()
+    repo_exports_root = resolved_repo / "exports"
+    repo_subjects_root = resolved_repo / "subjects"
+
+    if first_part == "exports" or any(
+        _is_samefile(anc, repo_exports_root)
+        for anc in (resolved_subject, *resolved_subject.parents)
+        if anc != resolved_repo and anc.is_relative_to(resolved_repo)
+    ):
+        raise ValueError("subject_dir must not point inside the exports directory")
+
+    if (first_part == "subjects" and len(rel_subject.parts) < 2) or _is_samefile(
+        resolved_subject, repo_subjects_root
+    ):
+        raise ValueError("subject_dir must point to a subject pack directory, not the subjects root")
+
+    return resolved_subject
 
 
-def _optional_output_dir(args: Mapping[str, Any], resolved_repo: Path) -> Path | None:
+def _allowed_output_roots(resolved_repo: Path, resolved_subject: Path) -> tuple[Path, Path]:
+    subject_exports_root = resolved_subject / "exports"
+    rel_subject = resolved_subject.relative_to(resolved_repo)
+    if rel_subject.parts[0].casefold() == "subjects":
+        subject_slug_subpath = Path(*rel_subject.parts[1:])
+    else:
+        subject_slug_subpath = rel_subject
+    repo_exports_root = resolved_repo / "exports" / subject_slug_subpath
+    return subject_exports_root, repo_exports_root
+
+
+def _optional_output_dir(
+    args: Mapping[str, Any],
+    resolved_repo: Path,
+    resolved_subject: Path,
+) -> Path | None:
     if "output_dir" not in args or args.get("output_dir") is None:
         return None
     raw = args.get("output_dir")
@@ -314,7 +413,40 @@ def _optional_output_dir(args: Mapping[str, Any], resolved_repo: Path) -> Path |
     value = raw.strip()
     if not value:
         return None
-    return _resolve_confined_path(resolved_repo, value, field_name="output_dir")
+
+    resolved_output = _resolve_confined_path(resolved_repo, value, field_name="output_dir")
+    subject_exports_root, repo_exports_root = _allowed_output_roots(
+        resolved_repo, resolved_subject
+    )
+
+    in_subject_exports = (
+        resolved_output == subject_exports_root
+        or resolved_output.is_relative_to(subject_exports_root)
+    )
+    in_repo_exports = (
+        resolved_output == repo_exports_root
+        or resolved_output.is_relative_to(repo_exports_root)
+    )
+
+    if not (in_subject_exports or in_repo_exports):
+        raise ValueError(
+            f"output_dir must resolve inside '{subject_exports_root}' or '{repo_exports_root}'"
+        )
+
+    if _is_samefile(resolved_output, resolved_subject) or os.path.lexists(
+        resolved_output / "subject.yaml"
+    ):
+        raise ValueError("output_dir must not resolve to a subject pack root")
+
+    if in_repo_exports:
+        repo_subjects_root = resolved_repo / "subjects"
+        for anc in (resolved_output, *resolved_output.parents):
+            if anc == resolved_repo or not anc.is_relative_to(resolved_repo):
+                break
+            if _is_samefile(anc, repo_subjects_root):
+                raise ValueError("output_dir under exports must not alias subjects/")
+
+    return resolved_output
 
 
 def _optional_bool(args: Mapping[str, Any], key: str, default: bool = False) -> bool:
@@ -394,7 +526,7 @@ def agent_rag_build_subject(args: dict[str, Any], **kwargs) -> str:
         mapping = _ensure_args_mapping(args)
         resolved_repo = resolve_repo_path(_caller_repo_path(mapping), trusted=False)
         resolved_subject = _require_subject_dir(mapping, resolved_repo)
-        resolved_output = _optional_output_dir(mapping, resolved_repo)
+        resolved_output = _optional_output_dir(mapping, resolved_repo, resolved_subject)
         chunk_size = _optional_int(mapping, "chunk_size", 900, minimum=1)
         chunk_overlap = _optional_int(mapping, "chunk_overlap", 120, minimum=0)
         targets = _optional_targets(mapping)
@@ -420,7 +552,7 @@ def agent_rag_elevenlabs_sync(args: dict[str, Any], **kwargs) -> str:
         mapping = _ensure_args_mapping(args)
         resolved_repo = resolve_repo_path(_caller_repo_path(mapping), trusted=False)
         resolved_subject = _require_subject_dir(mapping, resolved_repo)
-        resolved_output = _optional_output_dir(mapping, resolved_repo)
+        resolved_output = _optional_output_dir(mapping, resolved_repo, resolved_subject)
         rebuild = _optional_bool(mapping, "rebuild", default=False)
         agent_name = _optional_option_string(mapping, "agent_name")
         voice_id = _optional_option_string(mapping, "voice_id", forbid_whitespace=True)
@@ -449,7 +581,7 @@ def agent_rag_elevenlabs_eval(args: dict[str, Any], **kwargs) -> str:
         mapping = _ensure_args_mapping(args)
         resolved_repo = resolve_repo_path(_caller_repo_path(mapping), trusted=False)
         resolved_subject = _require_subject_dir(mapping, resolved_repo)
-        resolved_output = _optional_output_dir(mapping, resolved_repo)
+        resolved_output = _optional_output_dir(mapping, resolved_repo, resolved_subject)
         agent_id = _optional_option_string(mapping, "agent_id", forbid_whitespace=True)
 
         command = ["elevenlabs-eval"]

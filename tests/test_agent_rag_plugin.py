@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 
@@ -692,3 +693,264 @@ def test_real_subprocess_end_to_end_parses_equals_flags_and_double_dash(
         "chunk_overlap": 64,
         "targets": ["elevenlabs", "bedrock"],
     }
+
+
+def test_case_insensitive_and_inode_protected_repo_dirs_are_rejected(
+    monkeypatch, tmp_path: Path
+) -> None:
+    repo = make_repo(tmp_path)
+    for existing_dir in (
+        repo / ".git" / "hooks",
+        repo / ".github" / "workflows",
+        repo / "venv" / "bin",
+        repo / "tests",
+        repo / "docs",
+        repo / "__pycache__",
+        repo / "hidden-git-target" / "hooks",
+    ):
+        existing_dir.mkdir(parents=True, exist_ok=True)
+
+    monkeypatch.setenv("AGENT_RAG_REPO", str(repo))
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("subprocess.run must never be called for protected directories")
+
+    monkeypatch.setattr(tools.subprocess, "run", fail_if_called)
+
+    bad_subject_dirs = [
+        ".GIT",
+        ".GIT/sub",
+        ".Git/hooks",
+        ".GITHUB",
+        ".GITHUB/workflows",
+        ".VENV",
+        ".VENV/bin",
+        "VENV",
+        "VENV/lib",
+        "SRC",
+        "Src/agent_rag",
+        "TESTS",
+        "Tests/unit",
+        "DOCS",
+        "Docs/guide",
+        "__PYCACHE__",
+        "__PyCache__/cached",
+    ]
+    for handler in (
+        tools.agent_rag_validate_subject,
+        tools.agent_rag_build_subject,
+        tools.agent_rag_elevenlabs_sync,
+        tools.agent_rag_elevenlabs_eval,
+    ):
+        for bad_subject in bad_subject_dirs:
+            result = json.loads(handler({"subject_dir": bad_subject}))
+            assert result["ok"] is False, (
+                f"Expected {handler.__name__} to reject subject_dir={bad_subject!r}"
+            )
+
+    bad_output_dirs = [
+        ".GIT",
+        ".GIT/hooks",
+        ".Git/objects",
+        ".GITHUB",
+        ".GITHUB/workflows",
+        ".VENV",
+        ".VENV/bin",
+        "VENV",
+        "SRC",
+        "SRC/agent_rag",
+        "TESTS",
+        "DOCS",
+        "__PYCACHE__",
+        "subjects/p2/exports/.GIT",
+    ]
+    for handler in (
+        tools.agent_rag_build_subject,
+        tools.agent_rag_elevenlabs_sync,
+        tools.agent_rag_elevenlabs_eval,
+    ):
+        for bad_output in bad_output_dirs:
+            result = json.loads(
+                handler(
+                    {
+                        "subject_dir": "subjects/p2",
+                        "output_dir": bad_output,
+                    }
+                )
+            )
+            assert result["ok"] is False, (
+                f"Expected {handler.__name__} to reject output_dir={bad_output!r}"
+            )
+
+    # Also verify os.path.samefile blocks reaching a protected top-level symlink target
+    # even when the caller path uses the target's non-protected directory name.
+    shutil.rmtree(repo / ".git")
+    (repo / ".git").symlink_to(repo / "hidden-git-target")
+    assert (
+        json.loads(
+            tools.agent_rag_validate_subject({"subject_dir": "hidden-git-target/hooks"})
+        )["ok"]
+        is False
+    )
+    assert (
+        json.loads(
+            tools.agent_rag_build_subject(
+                {
+                    "subject_dir": "subjects/p2",
+                    "output_dir": "hidden-git-target/hooks",
+                }
+            )
+        )["ok"]
+        is False
+    )
+
+
+def test_output_dir_cannot_clobber_sibling_subjects_or_subject_root(
+    monkeypatch, tmp_path: Path
+) -> None:
+    repo = make_repo(tmp_path)
+    # Overwrite fake cli.py with destructive rmtree(<output_dir>/prompts) matching real agent-rag build
+    (repo / "src" / "agent_rag" / "cli.py").write_text(
+        "import argparse\n"
+        "import shutil\n"
+        "from pathlib import Path\n"
+        "def main():\n"
+        "    parser = argparse.ArgumentParser()\n"
+        "    sub = parser.add_subparsers(dest='command', required=True)\n"
+        "    for name in ('build', 'elevenlabs-sync', 'elevenlabs-eval'):\n"
+        "        p = sub.add_parser(name)\n"
+        "        p.add_argument('subject_dir')\n"
+        "        p.add_argument('--output-dir')\n"
+        "        p.add_argument('--chunk-size', type=int)\n"
+        "        p.add_argument('--chunk-overlap', type=int)\n"
+        "        p.add_argument('--target', action='append')\n"
+        "        p.add_argument('--rebuild', action='store_true')\n"
+        "    ns = parser.parse_args()\n"
+        "    if ns.output_dir:\n"
+        "        shutil.rmtree(Path(ns.output_dir) / 'prompts', ignore_errors=True)\n"
+        "    return 0\n"
+        "if __name__ == '__main__':\n"
+        "    raise SystemExit(main())\n",
+        encoding="utf-8",
+    )
+
+    other_keep = repo / "subjects" / "other" / "prompts" / "keep.md"
+    other_keep.parent.mkdir(parents=True)
+    other_keep.write_text("keep sibling prompt", encoding="utf-8")
+
+    p2_keep = repo / "subjects" / "p2" / "prompts" / "keep.md"
+    p2_keep.parent.mkdir(parents=True)
+    p2_keep.write_text("keep p2 source prompt", encoding="utf-8")
+
+    exports_named_subject_keep = repo / "subjects" / "exports" / "prompts" / "keep.md"
+    exports_named_subject_keep.parent.mkdir(parents=True)
+    exports_named_subject_keep.write_text("keep exports-named subject prompt", encoding="utf-8")
+
+    monkeypatch.setenv("AGENT_RAG_REPO", str(repo))
+    monkeypatch.setenv("AGENT_RAG_PYTHON", shlex.quote(sys.executable))
+
+    invoked = False
+    real_run = tools.subprocess.run
+
+    def spy_run(*args, **kwargs):
+        nonlocal invoked
+        invoked = True
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(tools.subprocess, "run", spy_run)
+
+    rejected_outputs_for_p2 = [
+        "subjects/other",
+        "subjects/OTHER",
+        "subjects/other/exports",
+        "subjects/other/prompts",
+        "subjects/p2",
+        "subjects/P2",
+        "subjects/p2/prompts",
+        "subjects/p2/clean",
+        "exports",
+        "exports/other",
+    ]
+
+    for handler in (
+        tools.agent_rag_build_subject,
+        tools.agent_rag_elevenlabs_sync,
+        tools.agent_rag_elevenlabs_eval,
+    ):
+        for bad_output in rejected_outputs_for_p2:
+            result = json.loads(
+                handler(
+                    {
+                        "subject_dir": "subjects/p2",
+                        "output_dir": bad_output,
+                    }
+                )
+            )
+            assert result["ok"] is False, (
+                f"Expected {handler.__name__} to reject output_dir={bad_output!r}"
+            )
+
+    # Reject symlinked subject exports pointing into a sibling subject
+    (repo / "subjects" / "p2" / "exports").symlink_to(repo / "subjects" / "other")
+    symlink_result = json.loads(
+        tools.agent_rag_build_subject(
+            {
+                "subject_dir": "subjects/p2",
+                "output_dir": "subjects/p2/exports",
+            }
+        )
+    )
+    assert symlink_result["ok"] is False
+    (repo / "subjects" / "p2" / "exports").unlink()
+
+    # Reject container subject_dir="subjects" + output_dir="subjects/exports"
+    container_result = json.loads(
+        tools.agent_rag_build_subject(
+            {
+                "subject_dir": "subjects",
+                "output_dir": "subjects/exports",
+            }
+        )
+    )
+    assert container_result["ok"] is False
+
+    assert invoked is False
+    assert other_keep.read_text(encoding="utf-8") == "keep sibling prompt"
+    assert p2_keep.read_text(encoding="utf-8") == "keep p2 source prompt"
+    assert (
+        exports_named_subject_keep.read_text(encoding="utf-8")
+        == "keep exports-named subject prompt"
+    )
+
+
+def test_legitimate_export_output_dirs_are_permitted(monkeypatch, tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    monkeypatch.setenv("AGENT_RAG_REPO", str(repo))
+
+    captured_cmds: list[list[str]] = []
+
+    def fake_run(cmd, cwd, env, capture_output, text, timeout):
+        captured_cmds.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout="ok\n", stderr="")
+
+    monkeypatch.setattr(tools.subprocess, "run", fake_run)
+
+    valid_output_dirs = [
+        "subjects/p2/exports",
+        "subjects/p2/exports/run-1",
+        "exports/p2",
+        "exports/p2/run-1",
+    ]
+    for valid_output in valid_output_dirs:
+        captured_cmds.clear()
+        result = json.loads(
+            tools.agent_rag_build_subject(
+                {
+                    "subject_dir": "subjects/p2",
+                    "output_dir": valid_output,
+                }
+            )
+        )
+        assert result["ok"] is True, f"Expected valid output_dir={valid_output!r} to succeed"
+        expected_resolved = (repo.resolve() / valid_output).resolve()
+        assert f"--output-dir={expected_resolved}" in captured_cmds[0]
