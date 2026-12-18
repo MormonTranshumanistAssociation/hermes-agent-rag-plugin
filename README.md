@@ -29,6 +29,7 @@ If you do not override anything, the plugin looks for `agent-rag` at:
 Optional overrides:
 
 - `AGENT_RAG_REPO` — alternate repo path
+- `AGENT_RAG_ALLOWED_REPOS` — optional colon-separated allowlist of permitted repo paths
 - `AGENT_RAG_PYTHON` — alternate Python executable/command to run the CLI
 - `AGENT_RAG_TIMEOUT_SECONDS` — subprocess timeout (default: `1800`)
 
